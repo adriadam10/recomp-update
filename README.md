@@ -43,7 +43,10 @@ let update = Update::look(source, Installed::at(&file, "game"), "1.1.0");  // in
 
 ## Trying an update before there is a release
 
-`tools/serve.py VERSION PORT PACKAGE...` answers as GitHub does with packages that are on this machine. Run the older package with
+`tools/try.py VERSION PACKAGE --file FILE -- COMMAND` offers the package to the older program that `COMMAND` starts, here or on a
+Windows machine through ssh, and says `UPDATED` or `NOT UPDATED` and why: by the program's file, not by how the try ended.
+
+`tools/serve.py VERSION PORT PACKAGE...` only answers as GitHub does with packages that are on this machine. Run the older package with
 `RECOMP_UPDATE_API=http://127.0.0.1:PORT`.
 
 ## In a package

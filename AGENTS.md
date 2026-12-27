@@ -14,7 +14,7 @@ Read this before changing recomp-update with an AI agent. What it is and how it 
 
 ## Testing
 
-`cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`. The tests start a server of their own. The CI
+`cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && python3 tools/test_try.py`. The tests start a server of their own. The CI
 also runs them on Windows, where files that are in use are the hard part.
 
 ## Conventions
