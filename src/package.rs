@@ -1,0 +1,74 @@
+//! A release's package, downloaded and unpacked beside what it will replace.
+
+use crate::{Installed, Release, Result, net};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+/// Downloads a release and leaves it ready to [`Installed::install`]. Returns where: the AppImage, or the package's folder.
+pub fn fetch(release: &Release, installed: &Installed, progress: &dyn Fn(u64)) -> Result<PathBuf> {
+    let place = installed.place();
+    std::fs::create_dir_all(&place)?;
+    let package = place.join("package");
+    net::download(&release.url, &release.sha256, &package, progress)?;
+    let new = installed.new_files();
+    match installed {
+        Installed::AppImage { .. } => {
+            make_executable(&package)?;
+            std::fs::rename(&package, &new)?;
+        }
+        Installed::Folder { .. } => {
+            let out = place.join("unpacked");
+            for folder in [&out, &new] {
+                if folder.exists() {
+                    std::fs::remove_dir_all(folder)?;
+                }
+            }
+            unpack(&package, &out)?;
+            // Every package has one folder at the top.
+            let mut tops = std::fs::read_dir(&out)?.collect::<std::io::Result<Vec<_>>>()?;
+            let top = tops
+                .pop()
+                .filter(|top| tops.is_empty() && top.path().is_dir())
+                .ok_or("the package is not one folder")?;
+            std::fs::rename(top.path(), &new)?;
+            std::fs::remove_dir_all(&out)?;
+            std::fs::remove_file(&package)?;
+        }
+    }
+    Ok(new)
+}
+
+#[cfg(unix)]
+fn make_executable(file: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?)
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Takes a `.zip` or a `.tar.xz` out into `folder`. Nothing in it can land outside.
+fn unpack(package: &Path, folder: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let mut start = [0; 6];
+    std::io::Read::read_exact(&mut File::open(package)?, &mut start)?;
+    let file = std::io::BufReader::new(File::open(package)?);
+    if start == *b"\xFD7zXZ\0" {
+        let mut archive = tar::Archive::new(lzma_rust2::XzReader::new(file, true));
+        return Ok(archive.unpack(folder)?);
+    }
+    let mut archive = zip::ZipArchive::new(file)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let path = folder.join(entry.enclosed_name().ok_or("the package has a file outside its folder")?);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&path)?;
+            continue;
+        }
+        std::fs::create_dir_all(path.parent().ok_or("a file with no folder")?)?;
+        std::io::copy(&mut entry, &mut File::create(&path)?)?;
+    }
+    Ok(())
+}
