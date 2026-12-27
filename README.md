@@ -46,6 +46,11 @@ let update = Update::look(source, Installed::at(&file, "game"), "1.1.0");  // in
 `tools/serve.py VERSION PORT PACKAGE...` answers as GitHub does with packages that are on this machine. Run the older package with
 `RECOMP_UPDATE_API=http://127.0.0.1:PORT`.
 
+## In a package
+
+Take the program of the system from [a release](https://github.com/adriadam10/recomp-update/releases), pinned by its SHA-256, and
+`recomp-update-licences.txt` with it: the licences of the libraries inside.
+
 ## What it needs of a release
 
 - A tag like `v1.2.0`, published: drafts and betas are not offered.
