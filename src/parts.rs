@@ -1,4 +1,4 @@
-//! Only what changed of a package: a release may publish, beside a `.zip`, the list of its files (`NAME.zip.files`, which
+//! Only what changed of a package (of an AppImage, `chunks.rs`): a release may publish, beside a `.zip`, the list of its files (`NAME.zip.files`, which
 //! `recomp-update list` writes). What is already installed is taken from there, and the rest of the package by ranges.
 //!
 //! The list comes checked against the SHA-256 that GitHub gives of it, and each file, also those that were there, against the
@@ -157,12 +157,27 @@ fn same(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The list that the release has of its package, checked. `place`: where it is downloaded to.
+pub fn listed(release: &Release, place: &Path) -> Result<String> {
+    let listed = release.files.as_ref().ok_or("the release has no list of its package")?;
+    let file = place.join("files");
+    net::download(&listed.url, &listed.sha256, &file, &|_| ())?;
+    let text = std::fs::read_to_string(&file)?;
+    std::fs::remove_file(file)?;
+    Ok(text)
+}
+
+/// Whether so few bytes changed that the whole package is not better.
+pub fn worth_it(changed: u64, release: &Release) -> Result<()> {
+    if changed > release.bytes / 4 * 3 {
+        return Err(format!("{changed} of its {} bytes changed", release.bytes).into());
+    }
+    Ok(())
+}
+
 /// The new version's files in `new`, from the version in `folder` and what is not in it, downloaded to `place`.
 pub fn fetch(release: &Release, folder: &Path, place: &Path, new: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
-    let listed = release.files.as_ref().ok_or("the release has no list of its files")?;
-    let list = place.join("files");
-    net::download(&listed.url, &listed.sha256, &list, &|_| ())?;
-    let entries = parse(&std::fs::read_to_string(&list)?)?;
+    let entries = parse(&listed(release, place)?)?;
     std::fs::create_dir_all(new)?;
     let mut folders: Vec<_> = entries.iter().filter_map(|entry| entry.path.parent()).collect();
     folders.sort();
@@ -182,9 +197,7 @@ pub fn fetch(release: &Release, folder: &Path, place: &Path, new: &Path, progres
     })?;
     let spans = spans(missing.into_inner().unwrap());
     let total: u64 = spans.iter().map(|span| span.to - span.from).sum();
-    if total > release.bytes / 4 * 3 {
-        return Err(format!("{total} of its {} bytes changed", release.bytes).into());
-    }
+    worth_it(total, release)?;
     let pieces = place.join("pieces");
     std::fs::create_dir_all(&pieces)?;
     let mut before = 0;
@@ -197,9 +210,7 @@ pub fn fetch(release: &Release, folder: &Path, place: &Path, new: &Path, progres
         })?;
         std::fs::remove_file(piece)?;
     }
-    std::fs::remove_dir_all(pieces)?;
-    std::fs::remove_file(list)?;
-    Ok(())
+    Ok(std::fs::remove_dir_all(pieces)?)
 }
 
 /// The file whose bytes start at `at` of `piece`, if it is the one the list says.

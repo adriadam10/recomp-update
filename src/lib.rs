@@ -4,6 +4,7 @@
 //! A program in Rust uses [`Update`], which works in threads of its own; any other runs the `recomp-update` program and reads
 //! its lines (`src/main.rs`).
 
+mod chunks;
 pub mod net;
 mod package;
 mod parts;
@@ -11,8 +12,7 @@ mod place;
 mod release;
 mod update;
 
-pub use package::fetch;
-pub use parts::list;
+pub use package::{fetch, list};
 pub use place::Installed;
 pub use release::{Listed, Release, Source, newer};
 pub use update::{State, Update};

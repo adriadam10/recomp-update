@@ -37,17 +37,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps([self.release()]).encode()
         else:
             return self.send_error(404)
-        start = 0
-        if have := self.headers.get("Range"):  # (a download that goes on)
-            start = int(have.removeprefix("bytes=").split("-")[0])
+        start, end = 0, len(body)
+        if have := self.headers.get("Range"):  # (a download that goes on, or a part)
+            first, _, last = have.removeprefix("bytes=").partition("-")
+            start, end = int(first), min(int(last) + 1, len(body)) if last else len(body)
         if start and start >= len(body):
             return self.send_error(416)
         self.send_response(206 if have else 200)
         if have:
-            self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
-        self.send_header("Content-Length", str(len(body) - start))
+            self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(body)}")
+        self.send_header("Content-Length", str(end - start))
         self.end_headers()
-        self.wfile.write(body[start:])
+        self.wfile.write(body[start:end])
 
 
 def main() -> None:

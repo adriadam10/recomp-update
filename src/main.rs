@@ -29,7 +29,8 @@ recomp-update: the self-update of a program released on GitHub
   recomp-update notes    --repo OWNER/NAME --out FILE [--count N]
       notes FILE              the notes of the newest releases, as lines
   recomp-update list     --package FILE --out FILE
-      listed FILE             the files of a .zip: published as NAME.zip.files, only what changed is downloaded
+      listed FILE             what a .zip or an .AppImage is made of: published as NAME.files, only what
+                              changed is downloaded
 
 Any of them: `error WHY` and exit code 1.
 

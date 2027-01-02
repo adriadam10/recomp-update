@@ -1,6 +1,6 @@
 //! A release's package, downloaded and unpacked beside what it will replace.
 
-use crate::{Installed, Release, Result, net, parts};
+use crate::{Installed, Release, Result, chunks, net, parts};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -11,21 +11,23 @@ pub fn fetch(release: &Release, installed: &Installed, progress: &dyn Fn(u64, u6
     std::fs::create_dir_all(&place)?;
     let (package, new) = (place.join("package"), installed.new_files());
     // (A whole package that was being downloaded is gone on with.)
-    if let (Installed::Folder(folder), Some(_), false) = (installed, &release.files, package.with_added_extension("part").exists()) {
+    if release.files.is_some() && !package.with_added_extension("part").exists() {
         let out = place.join("unpacked");
-        for folder in [&out, &new] {
-            if folder.exists() {
-                std::fs::remove_dir_all(folder)?;
-            }
-        }
-        match parts::fetch(release, folder, &place, &out, progress) {
+        remove(&out)?;
+        remove(&new)?;
+        let done = match installed {
+            Installed::Folder(folder) => parts::fetch(release, folder, &place, &out, progress),
+            Installed::AppImage { file, .. } => chunks::fetch(release, file, &place, &out, progress).and_then(|()| make_executable(&out)),
+        };
+        match done {
             Ok(()) => {
                 std::fs::rename(&out, &new)?;
                 return Ok(new);
             }
             Err(e) => eprintln!("[update] the whole package is downloaded: {e}"),
         }
-        let _ = std::fs::remove_dir_all(place.join("pieces"));
+        let _ = remove(&out);
+        let _ = remove(&place.join("pieces"));
     }
     net::download(&release.url, &release.sha256, &package, &|have| progress(have, release.bytes))?;
     match installed {
@@ -35,11 +37,8 @@ pub fn fetch(release: &Release, installed: &Installed, progress: &dyn Fn(u64, u6
         }
         Installed::Folder { .. } => {
             let out = place.join("unpacked");
-            for folder in [&out, &new] {
-                if folder.exists() {
-                    std::fs::remove_dir_all(folder)?;
-                }
-            }
+            remove(&out)?;
+            remove(&new)?;
             unpack(&package, &out)?;
             // Every package has one folder at the top.
             let mut tops = std::fs::read_dir(&out)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -53,6 +52,26 @@ pub fn fetch(release: &Release, installed: &Installed, progress: &dyn Fn(u64, u6
         }
     }
     Ok(new)
+}
+
+/// The list of a package, for its release to publish as `NAME.files`.
+pub fn list(package: &Path) -> Result<String> {
+    match package.extension().and_then(|end| end.to_str()) {
+        Some("zip") => parts::list(package),
+        Some("AppImage") => chunks::list(package),
+        _ => Err("only a .zip or an .AppImage has a list".into()),
+    }
+}
+
+/// What an earlier try may have left.
+fn remove(what: &Path) -> std::io::Result<()> {
+    if what.is_dir() {
+        std::fs::remove_dir_all(what)
+    } else if what.exists() {
+        std::fs::remove_file(what)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(unix)]

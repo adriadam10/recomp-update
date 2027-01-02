@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 const APPIMAGE: &str = "-linux-x86_64.AppImage";
 const TAR: &str = "-linux-x86_64.tar.xz";
 const ZIP: &str = "-windows-x86_64.zip";
+const APPIMAGE_FILES: &str = "-linux-x86_64.AppImage.files";
 const ZIP_FILES: &str = "-windows-x86_64.zip.files";
 
 struct Server {
@@ -69,15 +70,27 @@ fn listed_package() -> Vec<(&'static str, Vec<u8>)> {
         zipped.write_all(text).unwrap();
     }
     let package = zipped.finish().unwrap().into_inner();
-    let file = std::env::temp_dir().join(format!(
-        "recomp-update-list-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::write(&file, &package).unwrap();
+    let list = list_of(&package, "zip");
+    vec![(ZIP, package), (ZIP_FILES, list)]
+}
+
+fn list_of(package: &[u8], end: &str) -> Vec<u8> {
+    let (process, thread) = (std::process::id(), std::thread::current().id());
+    let file = std::env::temp_dir().join(format!("recomp-update-list-{process}-{thread:?}.{end}"));
+    std::fs::write(&file, package).unwrap();
     let list = recomp_update::list(&file).unwrap();
     std::fs::remove_file(file).unwrap();
-    vec![(ZIP, package), (ZIP_FILES, list.into_bytes())]
+    list.into_bytes()
+}
+
+/// An AppImage that is the one of `noise(4 << 20)` with something more at the start, other bytes in two places and another end,
+/// and its list.
+fn listed_appimage() -> Vec<(&'static str, Vec<u8>)> {
+    let mut image = [b"new".as_slice(), &noise(4 << 20), b"new"].concat();
+    image[1 << 20] ^= 1;
+    image[3 << 20] ^= 1;
+    let list = list_of(&image, "AppImage");
+    vec![(APPIMAGE, image), (APPIMAGE_FILES, list)]
 }
 
 fn packages() -> Vec<(&'static str, Vec<u8>)> {
@@ -369,6 +382,49 @@ fn without_the_parts_the_whole_package_is_downloaded() {
             "{name}"
         );
         assert!(game.read("setup/big") == noise(2 << 20), "{name}");
+    }
+}
+
+#[test]
+fn only_what_changed_of_an_appimage_is_downloaded() {
+    let packages = listed_appimage();
+    let new = packages[0].1.clone();
+    let mut other_list = packages.clone();
+    other_list[1].1 = b"recomp-update chunks 7\n".into();
+    let tries = [
+        ("chunks", Fault::None, packages.clone(), 4 << 20, true),
+        ("chunks-cut", Fault::Cut, packages.clone(), 4 << 20, true),
+        ("chunks-whole-server", Fault::Whole, packages.clone(), 4 << 20, false),
+        ("chunks-damaged", Fault::DamagedPart, packages.clone(), 4 << 20, false),
+        ("chunks-other-list", Fault::None, other_list, 4 << 20, false),
+        ("chunks-much", Fault::None, packages, 1 << 20, false),
+    ];
+    for (name, fault, packages, had, parts) in tries {
+        let server = serve_these(fault, packages);
+        let game = Try::new(name, APPIMAGE, &server);
+        let old = noise(had);
+        std::fs::write(&game.at, &old).unwrap();
+        let (done, said) = game.run(&["fetch", "--tag", "v1.2.0"]);
+        assert!(done, "{name}: {said}");
+        let asked = server.asked.lock().unwrap().contains(&format!("/file/{APPIMAGE} 0"));
+        assert_eq!(asked, !parts, "{name}");
+        if parts {
+            let total: usize = said.lines().next().unwrap().split(' ').nth(2).unwrap().parse().unwrap();
+            assert!(total < new.len() / 2, "{total} of {}", new.len());
+        }
+        let left = std::fs::read_dir(game.at.parent().unwrap().join(".game-update")).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["new.AppImage"], "{name}");
+        assert!(game.read("game") == old, "nothing changes until it is installed");
+        assert_eq!(game.run(&["install", "--keep", "1.0.0"]), ok("installed"));
+        assert!(game.read("game") == new, "{name}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(game.at.metadata().unwrap().permissions().mode() & 0o111, 0o111, "{name}");
+        }
+        assert_eq!(game.run(&["undo", "--version", "1.2.0"]), ok("installed"));
+        assert!(game.read("game") == old, "{name}");
     }
 }
 
