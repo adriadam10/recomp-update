@@ -111,7 +111,7 @@ impl Installed {
                 let old = self.place().join("old");
                 swap(&new, folder, &old)?;
                 if let Some(version) = keep {
-                    note(keep_folder(&old, &folder.join(PREVIOUS), version));
+                    note(self.keep_folder(&old, version));
                 }
             }
         }
@@ -152,12 +152,30 @@ impl Installed {
                 note(std::fs::write(its_version, version));
             }
             Installed::Folder(folder) => {
-                let (previous, old) = (folder.join(PREVIOUS), self.place().join("old"));
-                swap(&previous, folder, &old)?;
-                note(keep_folder(&old, &previous, version));
+                let old = self.place().join("old");
+                swap(&folder.join(PREVIOUS), folder, &old)?;
+                note(self.keep_folder(&old, version));
             }
         }
         Ok(())
+    }
+
+    /// `old`'s entries become the version kept. One by one: a program that is running can be moved on Windows, its folder
+    /// cannot. The one kept until now goes where [`Installed::clean`] removes it, at the next start and with nobody waiting:
+    /// its thousands of files took seconds here.
+    fn keep_folder(&self, old: &Path, version: &str) -> std::io::Result<()> {
+        let (previous, gone) = (self.folder().join(PREVIOUS), self.place().join("gone"));
+        if previous.exists() {
+            if gone.exists() {
+                std::fs::remove_dir_all(&gone)?;
+            }
+            std::fs::rename(&previous, &gone).or_else(|_| std::fs::remove_dir_all(&previous))?;
+        }
+        std::fs::create_dir_all(&previous)?;
+        for name in names(old)? {
+            std::fs::rename(old.join(&name), previous.join(&name))?;
+        }
+        std::fs::write(previous.join(VERSION), version)
     }
 }
 
@@ -211,18 +229,6 @@ fn swap(new: &Path, folder: &Path, old: &Path) -> Result<()> {
         return Err(e.into());
     }
     Ok(())
-}
-
-/// `old`'s entries become the version kept. One by one: a program that is running can be moved on Windows, its folder cannot.
-fn keep_folder(old: &Path, previous: &Path, version: &str) -> std::io::Result<()> {
-    if previous.exists() {
-        std::fs::remove_dir_all(previous)?;
-    }
-    std::fs::create_dir_all(previous)?;
-    for name in names(old)? {
-        std::fs::rename(old.join(&name), previous.join(&name))?;
-    }
-    std::fs::write(previous.join(VERSION), version)
 }
 
 #[cfg(test)]
@@ -282,6 +288,26 @@ mod tests {
         assert_eq!(read(root.join("more.dll")), "2");
         installed.clean();
         assert!(!installed.place().exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_version_kept_before_is_removed_by_the_next_start_and_not_by_the_update() {
+        let root = folder("gone");
+        let installed = Installed::at(&root, "game");
+        write(root.join("setup/tool"), "1");
+        for (version, before) in [("2", "1"), ("3", "2"), ("4", "3")] {
+            write(installed.new_files().join("setup/tool"), version);
+            installed.install(Some(before)).unwrap();
+            assert_eq!(read(root.join("setup/tool")), version);
+            assert_eq!(read(root.join(PREVIOUS).join("setup/tool")), before);
+            assert_eq!(installed.previous(), Some(before.into()));
+        }
+        // (No start cleaned between them: one is left all the same, and the last.)
+        assert_eq!(read(installed.place().join("gone/setup/tool")), "2");
+        installed.clean();
+        assert!(!installed.place().exists());
+        assert_eq!(read(root.join(PREVIOUS).join("setup/tool")), "3");
         std::fs::remove_dir_all(root).unwrap();
     }
 
