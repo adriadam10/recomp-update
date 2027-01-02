@@ -6,13 +6,15 @@
 
 pub mod net;
 mod package;
+mod parts;
 mod place;
 mod release;
 mod update;
 
 pub use package::fetch;
+pub use parts::list;
 pub use place::Installed;
-pub use release::{Release, Source, newer};
+pub use release::{Listed, Release, Source, newer};
 pub use update::{State, Update};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

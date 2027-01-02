@@ -74,14 +74,7 @@ pub fn ask(url: &str, token: Option<&str>) -> Result<Answer> {
 /// from. `progress` is told the bytes there are so far.
 pub fn download(url: &str, sha256: &str, file: &Path, progress: &dyn Fn(u64)) -> Result<()> {
     let part = file.with_added_extension("part");
-    let mut tries = 1;
-    while let Err(e) = go_on(url, &part, progress) {
-        if tries == TRIES {
-            return Err(format!("{url}: {e}").into());
-        }
-        std::thread::sleep(Duration::from_secs(1 << tries));
-        tries += 1;
-    }
+    insist(url, || go_on(url, &part, progress))?;
     let found = sha256_of(&part)?;
     if !found.eq_ignore_ascii_case(sha256) {
         // Not gone on from again: what is wrong may be anywhere in it.
@@ -89,6 +82,54 @@ pub fn download(url: &str, sha256: &str, file: &Path, progress: &dyn Fn(u64)) ->
         return Err(format!("{url}: what came is not the file expected (SHA-256 {found}); try again").into());
     }
     Ok(std::fs::rename(&part, file)?)
+}
+
+fn insist(url: &str, go_on: impl Fn() -> Result<()>) -> Result<()> {
+    let mut tries = 1;
+    while let Err(e) = go_on() {
+        if tries == TRIES {
+            return Err(format!("{url}: {e}").into());
+        }
+        std::thread::sleep(Duration::from_secs(1 << tries));
+        tries += 1;
+    }
+    Ok(())
+}
+
+/// Downloads `length` bytes of `url` from `from` to `file`, and goes on from what an earlier try left in it. What they are is
+/// for the one who asks to check.
+pub fn piece(url: &str, from: u64, length: u64, file: &Path, progress: &dyn Fn(u64)) -> Result<()> {
+    let whole = std::cell::Cell::new(false);
+    insist(url, || {
+        let have = file.metadata().map_or(0, |m| m.len());
+        if have >= length {
+            return if have == length {
+                Ok(())
+            } else {
+                Err("there is too much of it".into())
+            };
+        }
+        let range = format!("bytes={}-{}", from + have, from + length - 1);
+        let request = agent().get(url).header("User-Agent", USER_AGENT).header("Range", range);
+        let answer = request.call()?;
+        match answer.status().as_u16() {
+            206 => {}
+            // It will not do it at the next try either.
+            200 => {
+                whole.set(true);
+                return Ok(());
+            }
+            status => return Err(format!("the server answers {status} to a range").into()),
+        }
+        let out = OpenOptions::new().create(true).append(true).open(file)?;
+        let all = write(answer.into_body().into_reader().take(length - have), out, have, progress)?;
+        if all == length { Ok(()) } else { Err("it was cut".into()) }
+    })?;
+    if whole.get() {
+        Err("the server gives no parts of a file".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn go_on(url: &str, part: &Path, progress: &dyn Fn(u64)) -> Result<()> {
@@ -109,18 +150,22 @@ fn go_on(url: &str, part: &Path, progress: &dyn Fn(u64)) -> Result<()> {
     if !goes_on {
         have = 0;
     }
-    let mut out = OpenOptions::new()
+    let out = OpenOptions::new()
         .create(true)
         .write(true)
         .append(goes_on)
         .truncate(!goes_on)
         .open(part)?;
-    let mut from = answer.into_body().into_reader();
+    write(answer.into_body().into_reader(), out, have, progress).map(|_| ())
+}
+
+/// Returns how many bytes there are with the `have` of before.
+fn write(mut from: impl Read, mut out: File, mut have: u64, progress: &dyn Fn(u64)) -> Result<u64> {
     let mut buffer = vec![0; 1 << 16];
     loop {
         let read = from.read(&mut buffer)?;
         if read == 0 {
-            return Ok(());
+            return Ok(have);
         }
         out.write_all(&buffer[..read])?;
         have += read as u64;
@@ -128,13 +173,20 @@ fn go_on(url: &str, part: &Path, progress: &dyn Fn(u64)) -> Result<()> {
     }
 }
 
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn sha256_of(file: &Path) -> Result<String> {
+    sha256_from(&mut File::open(file)?)
+}
+
+pub fn sha256_from(from: &mut dyn Read) -> Result<String> {
     let mut hash = Sha256::new();
-    let mut file = File::open(file)?;
     let mut buffer = vec![0; 1 << 16];
     loop {
-        match file.read(&mut buffer)? {
-            0 => return Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()),
+        match from.read(&mut buffer)? {
+            0 => return Ok(hex(&hash.finalize())),
             read => hash.update(&buffer[..read]),
         }
     }

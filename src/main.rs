@@ -3,7 +3,7 @@
 // (Not a console program on Windows: started by a game, it would open a window. Its lines come through a pipe all the same.)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use recomp_update::{Installed, Result, Source, fetch, newer};
+use recomp_update::{Installed, Result, Source, fetch, list, newer};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,8 @@ recomp-update: the self-update of a program released on GitHub
       cleaned                 what an update left is gone
   recomp-update notes    --repo OWNER/NAME --out FILE [--count N]
       notes FILE              the notes of the newest releases, as lines
+  recomp-update list     --package FILE --out FILE
+      listed FILE             the files of a .zip: published as NAME.zip.files, only what changed is downloaded
 
 Any of them: `error WHY` and exit code 1.
 
@@ -106,10 +108,11 @@ fn run(command: &str, args: &Args) -> Result<()> {
                 return Err(format!("the latest release is now {}", release.tag).into());
             }
             // Some two hundred lines, however big it is.
-            let (step, told) = ((release.bytes / 200).max(1), Cell::new(u64::MAX));
-            let progress = |have: u64| {
-                if told.replace(have / step) != have / step {
-                    println!("progress {have} {}", release.bytes);
+            let told = Cell::new((u64::MAX, 0));
+            let progress = |have: u64, total: u64| {
+                let now = (have / (total / 200).max(1), total);
+                if told.replace(now) != now {
+                    println!("progress {have} {total}");
                 }
             };
             let new = fetch(&release, &installed, &progress)?;
@@ -140,16 +143,25 @@ fn run(command: &str, args: &Args) -> Result<()> {
         }
         "notes" => {
             let out = Path::new(args.get("out")?);
-            let text = args.source("")?.notes(args.maybe("count").unwrap_or("20").parse()?)?;
-            std::fs::create_dir_all(std::path::absolute(out)?.parent().ok_or("--out is a folder")?)?;
-            let part = out.with_added_extension("part");
-            std::fs::write(&part, text)?;
-            std::fs::rename(&part, out)?;
+            write_whole(out, &args.source("")?.notes(args.maybe("count").unwrap_or("20").parse()?)?)?;
             println!("notes {}", out.display());
+        }
+        "list" => {
+            let out = Path::new(args.get("out")?);
+            write_whole(out, &list(Path::new(args.get("package")?))?)?;
+            println!("listed {}", out.display());
         }
         _ => return Err(format!("what is {command}? See recomp-update --help").into()),
     }
     Ok(())
+}
+
+/// Written whole or not at all.
+fn write_whole(out: &Path, text: &str) -> Result<()> {
+    std::fs::create_dir_all(std::path::absolute(out)?.parent().ok_or("--out is a folder")?)?;
+    let part = out.with_added_extension("part");
+    std::fs::write(&part, text)?;
+    Ok(std::fs::rename(&part, out)?)
 }
 
 /// Windows does not rename a folder whose program is running, and this one may be in a folder that has to move: then a copy

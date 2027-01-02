@@ -8,6 +8,8 @@ it in the place of the one there and can go back to the version before.
   program is running.
 - **All or nothing**: if one file cannot be replaced, all go back. What the package does not bring (saves, settings) is not touched.
 - **A download that is cut goes on** from where it was, and one that came damaged is thrown away.
+- **Only what changed**, where the release has the list of a `.zip`'s files: the rest is taken from the version there, each
+  file checked. Without the list, or if anything goes wrong with it, the whole package.
 - **It only answers when asked**: no service, no telemetry. The one request is for the public list of releases, and without a
   network there is just no news.
 - One program of some 2 MB with nothing to install, or a Rust library.
@@ -59,6 +61,8 @@ Take the program of the system from [a release](https://github.com/adriadam10/re
 - A tag like `v1.2.0`, published: drafts and betas are not offered.
 - A package for each system, its name always ending the same way. GitHub gives the SHA-256 by itself.
 - In a `.zip` or `.tar.xz`, one folder at the top, with the program's files in it.
+- If it is a `.zip`, better with its list beside it: `recomp-update list --package NAME.zip --out NAME.zip.files`, published as one
+  more file of the release. An older program does not look at it.
 
 ## Building
 

@@ -1,16 +1,33 @@
 //! A release's package, downloaded and unpacked beside what it will replace.
 
-use crate::{Installed, Release, Result, net};
+use crate::{Installed, Release, Result, net, parts};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-/// Downloads a release and leaves it ready to [`Installed::install`]. Returns where: the AppImage, or the package's folder.
-pub fn fetch(release: &Release, installed: &Installed, progress: &dyn Fn(u64)) -> Result<PathBuf> {
+/// Downloads a release, or only what changed of it, and leaves it ready to [`Installed::install`]. Returns where: the AppImage,
+/// or the package's folder. `progress` is told the bytes there are and how many there will be.
+pub fn fetch(release: &Release, installed: &Installed, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     let place = installed.place();
     std::fs::create_dir_all(&place)?;
-    let package = place.join("package");
-    net::download(&release.url, &release.sha256, &package, progress)?;
-    let new = installed.new_files();
+    let (package, new) = (place.join("package"), installed.new_files());
+    // (A whole package that was being downloaded is gone on with.)
+    if let (Installed::Folder(folder), Some(_), false) = (installed, &release.files, package.with_added_extension("part").exists()) {
+        let out = place.join("unpacked");
+        for folder in [&out, &new] {
+            if folder.exists() {
+                std::fs::remove_dir_all(folder)?;
+            }
+        }
+        match parts::fetch(release, folder, &place, &out, progress) {
+            Ok(()) => {
+                std::fs::rename(&out, &new)?;
+                return Ok(new);
+            }
+            Err(e) => eprintln!("[update] the whole package is downloaded: {e}"),
+        }
+        let _ = std::fs::remove_dir_all(place.join("pieces"));
+    }
+    net::download(&release.url, &release.sha256, &package, &|have| progress(have, release.bytes))?;
     match installed {
         Installed::AppImage { .. } => {
             make_executable(&package)?;

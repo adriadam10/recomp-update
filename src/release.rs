@@ -27,6 +27,15 @@ pub struct Release {
     pub url: String,
     pub sha256: String,
     pub bytes: u64,
+    /// The list of the package's files, if the release has one: with it only what changed is downloaded.
+    pub files: Option<Listed>,
+}
+
+/// The file `NAME.files` of a release, for its package `NAME`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub url: String,
+    pub sha256: String,
 }
 
 impl Source {
@@ -129,16 +138,22 @@ fn parse(release: &Value, package: &str) -> Result<Release> {
         .iter()
         .find(|a| a["name"].as_str().is_some_and(|name| name.ends_with(package)));
     let asset = asset.ok_or_else(|| format!("{tag} has no package for this system"))?;
-    let sha256 = asset["digest"]
-        .as_str()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .ok_or("the package has no SHA-256")?;
+    let digest = |asset: &Value| Some(asset["digest"].as_str()?.strip_prefix("sha256:")?.to_string());
+    let sha256 = digest(asset).ok_or("the package has no SHA-256")?;
     let url = asset["browser_download_url"].as_str().ok_or("the package has no address")?;
+    let name = format!("{}.files", asset["name"].as_str().unwrap_or(""));
+    let files = assets.iter().find(|a| a["name"] == name.as_str()).and_then(|list| {
+        Some(Listed {
+            url: list["browser_download_url"].as_str()?.into(),
+            sha256: digest(list)?,
+        })
+    });
     Ok(Release {
         tag,
         url: url.into(),
-        sha256: sha256.into(),
+        sha256,
         bytes: asset["size"].as_u64().unwrap_or(0),
+        files,
     })
 }
 
@@ -208,9 +223,17 @@ mod tests {
                 tag: "v0.2.0".into(),
                 url: "https://a/l".into(),
                 sha256: "bb".into(),
-                bytes: 6
+                bytes: 6,
+                files: None
             }
         );
+        let mut listed = release();
+        listed["assets"].as_array_mut().unwrap().push(
+            json!({"name": "a-0.2.0-windows-x86_64.zip.files", "browser_download_url": "https://a/f", "digest": "sha256:cc", "size": 1}),
+        );
+        let found = parse(&listed, "-windows-x86_64.zip").unwrap();
+        assert_eq!((found.url.as_str(), found.files.unwrap().sha256.as_str()), ("https://a/w", "cc"));
+        assert_eq!(parse(&listed, ".AppImage").unwrap().files, None, "another package's");
         assert!(parse(&release(), "-macos.zip").is_err());
         assert!(parse(&release(), "-old.zip").is_err(), "nothing without a SHA-256");
         assert!(parse(&json!({"message": "Not Found"}), ".zip").is_err());

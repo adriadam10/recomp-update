@@ -83,7 +83,7 @@ impl Update {
         };
         let own = self.clone();
         std::thread::spawn(move || {
-            let progress = |have: u64| own.set(State::Downloading(have as f32 / release.bytes.max(1) as f32));
+            let progress = |have: u64, total: u64| own.set(State::Downloading(have as f32 / total.max(1) as f32));
             own.set(match fetch(&release, &own.installed, &progress) {
                 Ok(_) => State::Ready,
                 Err(e) => State::Failed(e.to_string()),

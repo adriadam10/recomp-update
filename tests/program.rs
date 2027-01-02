@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 const APPIMAGE: &str = "-linux-x86_64.AppImage";
 const TAR: &str = "-linux-x86_64.tar.xz";
 const ZIP: &str = "-windows-x86_64.zip";
+const ZIP_FILES: &str = "-windows-x86_64.zip.files";
 
 struct Server {
     api: String,
@@ -28,6 +29,55 @@ enum Fault {
     Damaged,
     /// It wants no more questions.
     Limited,
+    /// It gives no parts of a file.
+    Whole,
+    /// A part of the package comes damaged, the whole of it does not.
+    DamagedPart,
+}
+
+/// What no compression makes smaller, and no two calls make different.
+fn noise(length: usize) -> Vec<u8> {
+    let mut x = 1u32;
+    let next = |_| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    };
+    (0..length).map(next).collect()
+}
+
+/// A `.zip` with a large file between two small ones, and its list.
+fn listed_package() -> Vec<(&'static str, Vec<u8>)> {
+    let mut zipped = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let big = noise(2 << 20);
+    for (file, text) in [
+        ("game", b"new".as_slice()),
+        ("setup/big", &big),
+        ("setup/tool", b"new"),
+        ("empty", b""),
+    ] {
+        let plain = zip::write::SimpleFileOptions::default();
+        let way = if file == "setup/tool" {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        zipped
+            .start_file(format!("game-1.2.0/{file}"), plain.compression_method(way))
+            .unwrap();
+        zipped.write_all(text).unwrap();
+    }
+    let package = zipped.finish().unwrap().into_inner();
+    let file = std::env::temp_dir().join(format!(
+        "recomp-update-list-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&file, &package).unwrap();
+    let list = recomp_update::list(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    vec![(ZIP, package), (ZIP_FILES, list.into_bytes())]
 }
 
 fn packages() -> Vec<(&'static str, Vec<u8>)> {
@@ -49,9 +99,12 @@ fn packages() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn serve(fault: Fault) -> Server {
+    serve_these(fault, packages())
+}
+
+fn serve_these(fault: Fault, packages: Vec<(&'static str, Vec<u8>)>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let api = format!("http://{}", listener.local_addr().unwrap());
-    let packages = packages();
     let assets: Vec<_> = packages
         .iter()
         .map(|(end, body)| {
@@ -77,8 +130,15 @@ fn serve(fault: Fault) -> Server {
             let range = lines
                 .iter()
                 .find_map(|line| line.to_lowercase().strip_prefix("range: bytes=").map(str::to_string));
-            let from: usize = range.as_ref().map_or(0, |range| range.trim_end_matches('-').parse().unwrap());
-            log.lock().unwrap().push(format!("{path} {from}"));
+            let range = range.filter(|_| fault != Fault::Whole);
+            let (from, to) = range.as_ref().map_or((0, None), |range| {
+                range
+                    .split_once('-')
+                    .map(|(a, b)| (a.parse().unwrap(), b.parse::<usize>().ok()))
+                    .unwrap()
+            });
+            let to_text = to.map_or(String::new(), |to| format!("-{to}"));
+            log.lock().unwrap().push(format!("{path} {from}{to_text}"));
             let file = path
                 .strip_prefix("/file/")
                 .map(|end| packages.iter().find(|p| p.0 == end).unwrap().1.clone());
@@ -96,7 +156,10 @@ fn serve(fault: Fault) -> Server {
             if is_file && fault == Fault::Damaged {
                 *body.last_mut().unwrap() ^= 1;
             }
-            let rest = &body[from..];
+            if to.is_some() && fault == Fault::DamagedPart {
+                body[from] ^= 1;
+            }
+            let rest = &body[from..to.map_or(body.len(), |to| to + 1)];
             let cut = is_file && fault == Fault::Cut && sent.fetch_add(1, Ordering::Relaxed) == 0;
             let _ = write!(
                 stream,
@@ -231,6 +294,82 @@ fn it_can_be_in_the_folder_it_replaces() {
         (game.read("setup/tool"), game.run(&["previous"])),
         (b"new".into(), ok("previous 1.0.0"))
     );
+}
+
+/// The version 1.0.0 with the large file the new one has too.
+fn with_big(name: &str, server: &Server) -> Try {
+    let game = Try::new(name, ZIP, server);
+    std::fs::write(game.at.join("setup/big"), noise(2 << 20)).unwrap();
+    game
+}
+
+#[test]
+fn only_what_changed_is_downloaded() {
+    let packages = listed_package();
+    let whole = packages[0].1.len();
+    for fault in [Fault::None, Fault::Cut] {
+        let server = serve_these(fault, packages.clone());
+        let game = with_big("parts", &server);
+        let date = game.at.join("setup/big").metadata().unwrap().modified().unwrap();
+        let (done, said) = game.run(&["fetch", "--tag", "v1.2.0", "--has", "game"]);
+        assert!(done, "{said}");
+        let asked = server.asked.lock().unwrap().join(", ");
+        assert!(
+            !asked.contains(&format!("{ZIP} 0,")) && asked.contains(&format!("{ZIP} ")),
+            "{asked}"
+        );
+        let total: usize = said.lines().next().unwrap().split(' ').nth(2).unwrap().parse().unwrap();
+        assert!(total < whole / 10, "{total} of {whole}");
+        let left: Vec<_> = std::fs::read_dir(game.at.join("update"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["new"]);
+        assert_eq!(game.run(&["install", "--keep", "1.0.0"]), ok("installed"));
+        assert_eq!(
+            (game.read("game"), game.read("setup/tool"), game.read("empty")),
+            (b"new".into(), b"new".into(), b"".into())
+        );
+        assert!(game.read("setup/big") == noise(2 << 20));
+        assert_eq!(
+            game.at.join("setup/big").metadata().unwrap().modified().unwrap(),
+            date,
+            "what did not change keeps its date"
+        );
+        assert_eq!(game.run(&["undo", "--version", "1.2.0"]), ok("installed"));
+        assert_eq!((game.read("game"), game.read("setup/tool")), (b"old".into(), b"old".into()));
+        assert!(game.read("setup/big") == noise(2 << 20));
+    }
+}
+
+#[test]
+fn without_the_parts_the_whole_package_is_downloaded() {
+    let mut other_list = listed_package();
+    other_list[1].1 = b"recomp-update files 7\n".into();
+    let tries = [
+        ("whole-server", Fault::Whole, listed_package(), true),
+        ("damaged-part", Fault::DamagedPart, listed_package(), true),
+        ("other-list", Fault::None, other_list, true),
+        ("much", Fault::None, listed_package(), false),
+    ];
+    for (name, fault, packages, has_big) in tries {
+        let server = serve_these(fault, packages);
+        let game = if has_big {
+            with_big(name, &server)
+        } else {
+            Try::new(name, ZIP, &server)
+        };
+        let (done, said) = game.run(&["fetch", "--tag", "v1.2.0"]);
+        assert!(done, "{name}: {said}");
+        assert!(server.asked.lock().unwrap().contains(&format!("/file/{ZIP} 0")), "{name}");
+        assert!(game.run(&["install"]).0);
+        assert_eq!(
+            (game.read("game"), game.read("setup/tool")),
+            (b"new".into(), b"new".into()),
+            "{name}"
+        );
+        assert!(game.read("setup/big") == noise(2 << 20), "{name}");
+    }
 }
 
 #[test]
