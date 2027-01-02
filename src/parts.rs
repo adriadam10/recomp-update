@@ -143,18 +143,24 @@ fn each<T: Sync>(all: &[T], work: impl Fn(&T) -> Result<()> + Sync) -> Result<()
 }
 
 /// The same file in another folder: a link, which costs nothing and keeps its date, or a copy where there can be none. A
-/// program or a library is always copied: Windows removes no name of a file that is running, and the two versions are
-/// removed at different times.
+/// program or a library that is running is copied: the two versions are removed at different times, and not every Windows
+/// may let one of its names go meanwhile. The others are linked too: the antivirus reads a copy whole at its first run.
 fn same(from: &Path, to: &Path) -> Result<()> {
-    let runs = from
-        .extension()
-        .is_some_and(|end| ["exe", "dll", "pyd"].iter().any(|name| end.eq_ignore_ascii_case(name)));
-    if runs || std::fs::hard_link(from, to).is_err() {
+    if running(from) || std::fs::hard_link(from, to).is_err() {
         std::fs::copy(from, to)?;
         let date = from.metadata()?.modified()?;
         File::options().write(true).open(to)?.set_modified(date)?;
     }
     Ok(())
+}
+
+/// Whether it is a program or a library in use: no system lets it be opened to write then. (One that cannot be written for
+/// another reason is taken for one.)
+fn running(file: &Path) -> bool {
+    let runs = file
+        .extension()
+        .is_some_and(|end| ["exe", "dll", "pyd"].iter().any(|name| end.eq_ignore_ascii_case(name)));
+    runs && File::options().write(true).open(file).is_err()
 }
 
 /// The list that the release has of its package, checked. `place`: where it is downloaded to.
@@ -261,6 +267,46 @@ mod tests {
         let ends: Vec<_> = found.iter().map(|span| (span.from, span.to, span.files.len())).collect();
         assert_eq!(ends, [(50, 105, 2), (GAP * 3, GAP * 3 + 7, 1)]);
         assert!(spans(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_program_is_linked_unless_it_runs() {
+        let folder = std::env::temp_dir().join(format!("recomp-update-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        // This test's own program is a real one that runs, and a copy of it one that does not.
+        let (program, copy) = (folder.join("running.exe"), folder.join("still.exe"));
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        std::fs::copy(&program, &copy).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .args(["--ignored", "--exact", "parts::tests::waits"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        for (from, linked) in [(&program, false), (&copy, true)] {
+            let to = folder.join("new.exe");
+            same(from, &to).unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(from).unwrap());
+            assert_eq!(
+                to.metadata().unwrap().modified().unwrap(),
+                from.metadata().unwrap().modified().unwrap()
+            );
+            // A link is the same file: what is written by one name is read by the other.
+            File::options().append(true).open(&to).unwrap().write_all(b"more").unwrap();
+            let same_size = to.metadata().unwrap().len() == from.metadata().unwrap().len();
+            assert_eq!(same_size, linked, "{}", from.display());
+            std::fs::remove_file(&to).unwrap();
+        }
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "the program that a_program_is_linked_unless_it_runs starts"]
+    fn waits() {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
     }
 
     #[test]
